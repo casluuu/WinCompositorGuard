@@ -79,23 +79,17 @@ Same host (Windows 11 Pro 26200, Ryzen 7 7800X3D, RTX 3090, 2560x1440 @ 240 Hz, 
 
 ## Install
 
-### Option 1: One-line install (recommended)
+[Build this fork](#building-from-source), then run the local installer in PowerShell.
 
-Run in PowerShell. This downloads the latest release binary into `%LOCALAPPDATA%\WinCompositorGuard`, checks its SHA256 hash, registers a zero-UAC interactive logon task, fixes `SystemResponsiveness` if it is set to `0`, and starts the tray daemon right away:
+    .\install.ps1
 
-```powershell
-irm https://raw.githubusercontent.com/LoreanXavier/WinCompositorGuard/main/install.ps1 | iex
-```
+The installer requests administrator access, installs the local executable into `%LOCALAPPDATA%\WinCompositorGuard`, registers a logon task, and starts the tray app. If you built with CMake, use `.\install.ps1 -ExecutablePath .\build\Release\WinCompositorGuard.exe`.
 
-### Option 2: Manual download
-
-1. Download `WinCompositorGuard.exe` from [Releases](https://github.com/LoreanXavier/WinCompositorGuard/releases/latest).
-2. Double-click it (accept the UAC prompt once). A 2x2 core-grid icon appears in the system tray (check the `^` overflow tray on Windows 11); the bottom-right core shows live compositor state (green = healthy, amber = degraded, red = stalled, gray = paused).
-3. Right-click the tray icon and check **Start with Windows** so it launches silently on every boot without prompting again.
+To start the tray app without installing it, open your locally built `WinCompositorGuard.exe`. Accept the UAC prompt to enable system-level features. The tray icon shows the live compositor state.
 
 ### Updates
 
-`WinCompositorGuard.exe` makes **zero background network requests** and has **no silent self-updater**. An elevated binary should never download and execute remote code on its own. Clicking **Check for Updates** in the tray menu performs a single read-only check against GitHub Releases and offers to open the release page in your browser. To update, either download a new release manually, re-run `install.ps1`, or build from source.
+This fork runs offline. To update it, build the new version from source and run the local installer again.
 
 ### CLI flags
 
@@ -143,7 +137,7 @@ extra_hook_protected =
 Requires Windows 10/11 x64 and either MinGW-w64 (`g++` with C++20) or Visual Studio 2022 Build Tools (`cl.exe` / CMake).
 
 ```powershell
-git clone https://github.com/LoreanXavier/WinCompositorGuard.git
+git clone https://github.com/casluuu/WinCompositorGuard.git
 cd WinCompositorGuard
 .\build.ps1 -Strip
 ```
