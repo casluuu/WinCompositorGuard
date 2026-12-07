@@ -15,7 +15,6 @@ target_link_libraries(WinCompositorGuard PRIVATE
     shell32
     user32
     ole32
-    winhttp
 )
 
 if (MINGW)
