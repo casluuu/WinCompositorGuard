@@ -14,7 +14,6 @@
 #include <psapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
-#include <winhttp.h>
 
 #include <algorithm>
 #include <atomic>
@@ -72,10 +71,7 @@ constexpr UINT ID_MENU_HEAL_DWM_NOW    = 2008;
 constexpr UINT ID_MENU_OPEN_CONFIG     = 2009;
 constexpr UINT ID_MENU_PAUSE           = 2010;
 constexpr UINT ID_MENU_EXIT            = 2011;
-constexpr UINT ID_MENU_AUTOUPDATE      = 2012;
-constexpr UINT ID_MENU_CHECK_UPDATE    = 2013;
 
-inline constexpr const wchar_t* GITHUB_REPO_W = L"LoreanXavier/WinCompositorGuard";
 inline constexpr const wchar_t* TRAY_WND_CLASS = L"WinCompositorGuardTrayWnd";
 
 // ---------------------------------------------------------------------------
@@ -1683,110 +1679,6 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Manual Read-Only Version Check (zero background network traffic, never
-// downloads or executes remote binaries)
-// ---------------------------------------------------------------------------
-
-static bool http_get_text(const std::wstring& url, std::string& outStr) {
-    URL_COMPONENTSW uc{};
-    uc.dwStructSize = sizeof(uc);
-    wchar_t host[256]{};
-    wchar_t path[2048]{};
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = 2048;
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) return false;
-
-    HINTERNET hSess = WinHttpOpen(L"WinCompositorGuard/1.0",
-                                  WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSess) return false;
-
-    bool ok = false;
-    HINTERNET hConn = WinHttpConnect(hSess, host, uc.nPort, 0);
-    if (hConn) {
-        DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-        HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", path, nullptr,
-                                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-        if (hReq) {
-            DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-            WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
-            DWORD timeout = 10000;
-            WinHttpSetOption(hReq, WINHTTP_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
-            WinHttpSetOption(hReq, WINHTTP_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
-
-            if (WinHttpSendRequest(hReq, L"Accept: application/vnd.github+json\r\n", (DWORD)-1,
-                                   WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-                WinHttpReceiveResponse(hReq, nullptr)) {
-                DWORD status = 0, statusSz = sizeof(status);
-                WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSz, WINHTTP_NO_HEADER_INDEX);
-                if (status == 200) {
-                    std::vector<char> chunk(8192);
-                    while (true) {
-                        DWORD avail = 0;
-                        if (!WinHttpQueryDataAvailable(hReq, &avail) || avail == 0) break;
-                        DWORD toRead = std::min<DWORD>(avail, (DWORD)chunk.size());
-                        DWORD read = 0;
-                        if (!WinHttpReadData(hReq, chunk.data(), toRead, &read) || read == 0) break;
-                        outStr.append(chunk.data(), read);
-                        if (outStr.size() > 512 * 1024) break;
-                    }
-                    ok = !outStr.empty();
-                }
-            }
-            WinHttpCloseHandle(hReq);
-        }
-        WinHttpCloseHandle(hConn);
-    }
-    WinHttpCloseHandle(hSess);
-    return ok;
-}
-
-static bool parse_semver(const std::string& s, int& maj, int& min, int& pat) {
-    size_t i = (!s.empty() && (s[0] == 'v' || s[0] == 'V')) ? 1 : 0;
-    maj = min = pat = 0;
-    return std::sscanf(s.c_str() + i, "%d.%d.%d", &maj, &min, &pat) >= 2;
-}
-
-static bool is_newer_version(const std::string& remoteTag, const std::string& localVer) {
-    int r1, r2, r3, l1, l2, l3;
-    if (!parse_semver(remoteTag, r1, r2, r3) || !parse_semver(localVer, l1, l2, l3)) return false;
-    if (r1 != l1) return r1 > l1;
-    if (r2 != l2) return r2 > l2;
-    return r3 > l3;
-}
-
-static std::string extract_json_string(const std::string& json, const std::string& key, size_t startPos = 0) {
-    std::string needle = "\"" + key + "\"";
-    size_t p = json.find(needle, startPos);
-    if (p == std::string::npos) return {};
-    p = json.find(':', p + needle.size());
-    if (p == std::string::npos) return {};
-    p = json.find('"', p + 1);
-    if (p == std::string::npos) return {};
-    size_t end = p + 1;
-    while (end < json.size()) {
-        if (json[end] == '\\') { end += 2; continue; }
-        if (json[end] == '"') break;
-        ++end;
-    }
-    return (end < json.size()) ? json.substr(p + 1, end - (p + 1)) : std::string{};
-}
-
-enum class CheckResult { UpToDate, UpdateAvailable, Failed };
-
-static CheckResult check_latest_release_tag(std::string& outTag) {
-    std::string apiJson;
-    std::wstring apiUrl = std::wstring(L"https://api.github.com/repos/") + GITHUB_REPO_W + L"/releases/latest";
-    if (!http_get_text(apiUrl, apiJson)) return CheckResult::Failed;
-    outTag = extract_json_string(apiJson, "tag_name");
-    if (outTag.empty()) return CheckResult::Failed;
-    return is_newer_version(outTag, APP_VERSION_A) ? CheckResult::UpdateAvailable : CheckResult::UpToDate;
-}
-
-// ---------------------------------------------------------------------------
 // Crisp 2x2 Isolated-Core Dynamic Tray Icon (matches app.ico)
 // ---------------------------------------------------------------------------
 
@@ -2107,7 +1999,6 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
             AppendMenuW(menu, MF_STRING, ID_MENU_HEAL_DWM_NOW, L"Restart DWM");
-            AppendMenuW(menu, MF_STRING, ID_MENU_CHECK_UPDATE, L"Check for Updates");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
             bool autoStart = is_autostart_installed();
@@ -2140,25 +2031,6 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 case ID_MENU_HEAL_DWM_NOW: {
                     uint32_t dwmPid = g_tray->engine->last_summary().dwmPid;
                     g_tray->engine->restart_dwm_cleanly(dwmPid);
-                    break;
-                }
-                case ID_MENU_CHECK_UPDATE: {
-                    std::string tag;
-                    auto res = check_latest_release_tag(tag);
-                    if (res == CheckResult::UpdateAvailable) {
-                        std::wstring msgText = L"A newer version (" + utf8_to_wide(tag) +
-                            L") is available (installed: v" + std::wstring(APP_VERSION_W) +
-                            L").\n\nOpen the GitHub Releases page in your browser?";
-                        if (MessageBoxW(nullptr, msgText.c_str(), APP_NAME, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
-                            std::wstring url = L"https://github.com/" + std::wstring(GITHUB_REPO_W) + L"/releases/latest";
-                            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                        }
-                    } else if (res == CheckResult::UpToDate) {
-                        std::wstring msgText = L"Already on the latest version (v" + std::wstring(APP_VERSION_W) + L").";
-                        MessageBoxW(nullptr, msgText.c_str(), APP_NAME, MB_OK | MB_ICONINFORMATION);
-                    } else {
-                        MessageBoxW(nullptr, L"Could not reach GitHub API right now.", APP_NAME, MB_OK | MB_ICONWARNING);
-                    }
                     break;
                 }
                 case ID_MENU_PAUSE: {
@@ -2296,7 +2168,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         return 1;
     }
 
-    // Clean up any .old binary left over from a previous self-update
+    // Clean up any .old binary left over from an earlier installation
     DeleteFileW((get_self_exe_path() + L".old").c_str());
     // Automatically fix MMCSS SystemResponsiveness = 0 -> 10 when running elevated
     if (elevated && !cfg.monitorOnly && read_mmcss_responsiveness() == 0) {
